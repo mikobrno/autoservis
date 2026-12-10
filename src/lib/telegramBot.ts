@@ -1,14 +1,17 @@
 import { revalidatePath } from 'next/cache';
 import { siteUrl } from '@/lib/contact';
-import type { Job } from '@/lib/jobs';
+import type { Job, JobImage } from '@/lib/jobs';
 import { jobsBlobStore, loadJobs, photoBlobStore, readJson, saveJobs } from '@/lib/jobsStore';
 import { getService, services } from '@/lib/services';
 
 /**
  * Administrace zakázek přes Telegram. Dennis napíše botovi „?“ a dostane menu:
- * přidat zakázku (bot se postupně zeptá na auto, popis a fotku), upravit,
+ * přidat zakázku (bot se postupně zeptá na auto, popis a fotky), upravit,
  * skrýt nebo smazat. Změna je na webu hned – bot po uložení nechá stránky
  * přegenerovat.
+ *
+ * Fotek může být u zakázky víc (nejvýš MAX_PHOTOS), první je hlavní. Popisek,
+ * který Dennis napíše k fotce v Telegramu, se ukáže na webu u fotky.
  *
  * Pouští jen chat z TELEGRAM_CHAT_ID (a případně další ID v TELEGRAM_ADMIN_IDS,
  * oddělená čárkou). Rozdělaný krok si pamatuje v Netlify Blobs (`state/<chat>`).
@@ -40,25 +43,40 @@ const SERVICE_TAGS: Record<string, string> = {
   'priprava-na-stk': 'STK',
 };
 
-type Draft = { car?: string; title?: string; problem?: string; work?: string[]; takeaway?: string; serviceSlug?: string; photo?: string };
+/** Víc fotek k jedné zakázce nebereme (a Telegram víc nepošle v jednom albu). */
+const MAX_PHOTOS = 10;
+/** Jak dlouho po uložení fotky počkat, jestli nepřijde další z téhož alba. */
+const ALBUM_SETTLE_MS = 1500;
+
+type Draft = {
+  car?: string;
+  title?: string;
+  problem?: string;
+  work?: string[];
+  takeaway?: string;
+  serviceSlug?: string;
+  photos?: JobImage[];
+};
 
 type State = {
   mode?: 'add' | 'edit';
   /** Na co bot právě čeká. */
-  wait?: TextField | 'service' | 'photo' | 'plate' | 'preview';
+  wait?: TextField | 'service' | 'photos' | 'preview';
   draft?: Draft;
   /** Upravovaná zakázka. */
   slug?: string;
   /** Zakázky v naposledy poslaném seznamu (tlačítka nesou jen pořadí). */
   slugs?: string[];
-  /** Nová fotka při úpravě, než Dennis potvrdí, že na ní není SPZ. */
-  pendingPhoto?: string;
+  /** Fotky upravované zakázky tak, jak je bot naposledy ukázal (tlačítka nesou jen pořadí). */
+  photoSrcs?: string[];
 };
 
 type Button = { text: string; callback_data: string };
 type TgMessage = {
+  message_id: number;
   chat: { id: number };
   text?: string;
+  caption?: string;
   photo?: Array<{ file_id: string }>;
   document?: { file_id: string; mime_type?: string };
 };
@@ -115,10 +133,45 @@ const deletePhoto = async (src?: string) => {
   if (src?.startsWith('/foto/')) await photoBlobStore().delete(src.slice('/foto/'.length)).catch(() => {});
 };
 
+const photoWord = (count: number) => (count === 1 ? 'fotku' : count >= 2 && count <= 4 ? 'fotky' : 'fotek');
+
+/** Popis fotky pro nevidomé a vyhledávače. Bot ho skládá sám, proto ho při změně auta umí přepsat. */
+const photoAlt = (car: string, caption?: string) => (caption ? `${car} – ${caption}` : `${car} v dílně`);
+
+/*
+ * Fotky poslané v rozdělaném kroku. Každá má v úložišti vlastní klíč
+ * (`upload/<chat>/<id zprávy>`): Telegram posílá album jako několik zpráv
+ * naráz, takže společný seznam ve stavu by si souběžné požadavky přepisovaly.
+ * Pořadí klíčů = pořadí, v jakém Dennis fotky poslal.
+ */
+type Upload = { key: string; photo: Omit<JobImage, 'alt'> };
+const uploadPrefix = (chatId: number) => `upload/${chatId}/`;
+const uploadKey = (chatId: number, messageId: number) => `${uploadPrefix(chatId)}${String(messageId).padStart(12, '0')}`;
+
+async function listUploads(chatId: number): Promise<Upload[]> {
+  const store = jobsBlobStore();
+  const { blobs } = await store.list({ prefix: uploadPrefix(chatId) });
+  const keys = blobs.map((blob) => blob.key).sort();
+  const items = await Promise.all(keys.map(async (key) => ({ key, photo: await readJson<Upload['photo']>(store, key) })));
+  return items.filter((item): item is Upload => Boolean(item.photo));
+}
+
+/** Smaže rozpracované fotky. `keepPhotos` = jen záznamy, fotky už patří zakázce. */
+async function clearUploads(chatId: number, { keepPhotos = false } = {}) {
+  const uploads = await listUploads(chatId);
+  await Promise.all(
+    uploads.map(async ({ key, photo }) => {
+      if (!keepPhotos) await deletePhoto(photo.src);
+      await jobsBlobStore().delete(key);
+    }),
+  );
+}
+
 /** Změna zakázek se má na webu projevit hned, ne až po vypršení cache. */
 const refreshSite = () => revalidatePath('/', 'layout');
 
 const CANCEL: Button = { text: 'Zrušit', callback_data: 'menu' };
+const BACK_TO_PHOTOS: Button = { text: 'Zrušit', callback_data: 'f:photos' };
 
 const menu = (chatId: number, intro = 'Co chceš udělat?') =>
   send(chatId, intro, [
@@ -131,7 +184,7 @@ const serviceButtons = (): Button[][] => [
   [{ text: 'Žádná z nich', callback_data: 'svc:none' }],
 ];
 
-const describe = (job: Draft & { date?: string; hidden?: boolean }) =>
+const describe = (job: Draft & { date?: string; hidden?: boolean; images?: JobImage[] }) =>
   [
     `<b>${esc(job.car ?? '')} – ${esc(job.title ?? '')}</b>${job.hidden ? ' (skrytá)' : ''}`,
     '',
@@ -140,6 +193,7 @@ const describe = (job: Draft & { date?: string; hidden?: boolean }) =>
     ...(job.work ?? []).map((item) => `• ${esc(item)}`),
     ...(job.takeaway ? [`<b>Ponaučení:</b> ${esc(job.takeaway)}`] : []),
     `<b>Služba:</b> ${esc(getService(job.serviceSlug ?? '')?.name ?? 'žádná')}`,
+    `<b>Fotky:</b> ${(job.images ?? job.photos ?? []).length}`,
   ].join('\n');
 
 /** Zkontroluje a uloží textovou odpověď do zakázky. Vrací text chyby, nebo null. */
@@ -160,10 +214,11 @@ function applyText(target: Draft, field: TextField, raw: string): string | null 
   return null;
 }
 
-/** Stáhne fotku z Telegramu do úložiště a vrátí adresu, na které ji web ukáže. */
-async function storePhoto(message: TgMessage, nameHint: string): Promise<string | null> {
+/** Stáhne fotku z Telegramu do úložiště. Vrátí ji bez popisu (alt doplní až zakázka). */
+async function storePhoto(message: TgMessage, nameHint: string): Promise<Omit<JobImage, 'alt'> | null> {
   const isImageFile = message.document?.mime_type?.startsWith('image/');
-  const fileId = message.photo?.at(-1)?.file_id ?? (isImageFile ? message.document?.file_id : undefined);
+  const photoId = message.photo?.at(-1)?.file_id;
+  const fileId = photoId ?? (isImageFile ? message.document?.file_id : undefined);
   if (!fileId) return null;
 
   const file = await tg<{ file_path: string }>('getFile', { file_id: fileId });
@@ -174,15 +229,65 @@ async function storePhoto(message: TgMessage, nameHint: string): Promise<string 
   const safeExt = ['jpg', 'jpeg', 'png', 'webp'].includes(ext) ? ext : 'jpg';
   const name = `${slugify(nameHint) || 'zakazka'}-${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
   await photoBlobStore().set(name, await response.arrayBuffer());
-  return `/foto/${name}`;
+
+  const caption = message.caption?.replace(/\s+/g, ' ').trim().slice(0, 60).trim();
+  return {
+    src: `/foto/${name}`,
+    ...(caption ? { caption } : {}),
+    // Jen fotka (ne soubor) jde botem poslat zpátky jako náhled.
+    ...(photoId ? { telegramFileId: photoId } : {}),
+  };
 }
 
-const askPlate = (chatId: number) =>
-  send(chatId, 'Fotku mám. Je na ní vidět SPZ? Na web smí jen fotka, kde SPZ není čitelná.', [
-    [{ text: 'SPZ není vidět', callback_data: 'plate:ok' }],
-    [{ text: 'Je vidět, pošlu jinou', callback_data: 'plate:no' }],
-    [CANCEL],
-  ]);
+/** Náhled fotek v chatu, očíslovaný podle pořadí na webu. Když se nepovede, nevadí. */
+async function sendAlbum(chatId: number, images: JobImage[]) {
+  const media = images.slice(0, MAX_PHOTOS).map((image, index) => ({
+    type: 'photo',
+    media: image.telegramFileId ?? `${siteUrl}${image.src}`,
+    caption: `${index + 1}${index === 0 ? ' (hlavní)' : ''}${image.caption ? ` – ${image.caption}` : ''}`,
+  }));
+  try {
+    if (media.length === 1) await tg('sendPhoto', { chat_id: chatId, photo: media[0].media, caption: media[0].caption });
+    else if (media.length > 1) await tg('sendMediaGroup', { chat_id: chatId, media });
+  } catch (error) {
+    console.error('Telegram bot, náhled fotek:', error instanceof Error ? error.message : error);
+  }
+}
+
+const photoList = (images: JobImage[]) =>
+  images
+    .map((image, index) => `${index + 1}${index === 0 ? ' (hlavní)' : ''}${image.caption ? ` – ${esc(image.caption)}` : ''}`)
+    .join('\n');
+
+/** Výzva k poslání fotek. Staré rozpracované fotky z dřívějška zahodí. */
+async function askPhotos(chatId: number, state: State, have: number) {
+  await clearUploads(chatId);
+  await setState(chatId, { ...state, wait: 'photos' });
+  const room = MAX_PHOTOS - have;
+  return send(
+    chatId,
+    [
+      have
+        ? `Pošli fotky, které chceš přidat (ještě se vejde ${room}).`
+        : `Teď pošli fotky z dílny. Klidně víc najednou (nejvýš ${MAX_PHOTOS}), třeba jak to vypadalo před opravou a po ní. První fotka bude hlavní.`,
+      'Když k fotce napíšeš popisek (třeba „před“ nebo „po“), ukáže se na webu u fotky.',
+      'Pozor, ať na fotkách není vidět SPZ.',
+    ].join('\n\n'),
+    [[state.mode === 'edit' ? BACK_TO_PHOTOS : CANCEL]],
+  );
+}
+
+/** Odpověď na poslané fotky: kolik jich bot má a tlačítko Hotovo. */
+const askUploadsDone = (chatId: number, count: number, state: State, intro = '') =>
+  send(
+    chatId,
+    `${intro}Mám ${count} ${photoWord(count)}. Můžeš poslat další. Až budeš mít všechny, zkontroluj, že na žádné není čitelná SPZ, a dej Hotovo.`,
+    [
+      [{ text: '✅ Hotovo, SPZ není vidět', callback_data: `up:${count}` }],
+      [{ text: '🔁 Zahodit a poslat znovu', callback_data: 'up:redo' }],
+      [state.mode === 'edit' ? BACK_TO_PHOTOS : CANCEL],
+    ],
+  );
 
 const jobMenu = (chatId: number, job: Job) =>
   send(chatId, `${describe(job)}\n\nCo chceš změnit?`, [
@@ -198,7 +303,7 @@ const jobMenu = (chatId: number, job: Job) =>
       { text: 'Ponaučení', callback_data: 'f:takeaway' },
       { text: 'Služba', callback_data: 'f:service' },
     ],
-    [{ text: 'Fotka', callback_data: 'f:photo' }],
+    [{ text: `📷 Fotky (${job.images.length})`, callback_data: 'f:photos' }],
     [
       { text: job.hidden ? 'Zobrazit na webu' : 'Skrýt z webu', callback_data: 'hide' },
       { text: 'Smazat', callback_data: 'del' },
@@ -219,11 +324,9 @@ async function askNext(chatId: number, state: State) {
     await setState(chatId, { ...state, wait: 'service' });
     return send(chatId, 'Ke které službě zakázka patří?', serviceButtons());
   }
-  if (!draft.photo) {
-    await setState(chatId, { ...state, wait: 'photo' });
-    return send(chatId, 'Teď pošli jednu fotku auta z dílny. Nejlíp na výšku a tak, aby nebyla vidět SPZ.', [[CANCEL]]);
-  }
+  if (!draft.photos?.length) return askPhotos(chatId, state, 0);
   await setState(chatId, { ...state, wait: 'preview' });
+  await sendAlbum(chatId, draft.photos);
   return send(chatId, `Takhle to bude na webu:\n\n${describe(draft)}`, [
     [{ text: '✅ Zveřejnit', callback_data: 'pub' }],
     [CANCEL],
@@ -246,7 +349,7 @@ async function publish(chatId: number, draft: Draft) {
     work: draft.work!,
     ...(draft.takeaway ? { takeaway: draft.takeaway } : {}),
     tags: tag ? [tag] : [],
-    image: { src: draft.photo!, alt: `${draft.car} v dílně` },
+    images: draft.photos!.map((photo) => ({ ...photo, alt: photoAlt(draft.car!, photo.caption) })),
     ...(draft.serviceSlug ? { serviceSlug: draft.serviceSlug } : {}),
   };
   await saveJobs([job, ...jobs]);
@@ -256,8 +359,44 @@ async function publish(chatId: number, draft: Draft) {
   return menu(chatId, 'Ještě něco?');
 }
 
-/** Uloží změnu jedné zakázky a ukáže její menu. */
-async function updateJob(chatId: number, slug: string, change: (job: Job) => void) {
+/** Menu fotek upravované zakázky: náhled s čísly a co s nimi jde udělat. */
+async function photosMenu(chatId: number, job: Job) {
+  const images = job.images;
+  await setState(chatId, { mode: 'edit', slug: job.slug, photoSrcs: images.map((image) => image.src) });
+  await sendAlbum(chatId, images);
+  const many = images.length > 1;
+  return send(
+    chatId,
+    [
+      `Zakázka má ${images.length} ${photoWord(images.length)}, v tomhle pořadí jsou i na webu:`,
+      photoList(images),
+      ...(many ? [] : ['', 'Jedinou fotku odebrat nejde. Když ji chceš vyměnit, přidej novou a starou pak odeber.']),
+    ].join('\n'),
+    [
+      ...(images.length < MAX_PHOTOS ? [[{ text: '➕ Přidat fotky', callback_data: 'ph:add' }]] : []),
+      ...(many
+        ? [
+            [{ text: '⭐ Vybrat hlavní fotku', callback_data: 'ph:main' }],
+            [{ text: '🗑 Odebrat fotku', callback_data: 'ph:del' }],
+          ]
+        : []),
+      [{ text: '↩️ Zpět', callback_data: 'j:keep' }],
+    ],
+  );
+}
+
+/** Tlačítka s čísly fotek, po pěti v řádku. */
+const numberButtons = (count: number, prefix: string): Button[][] => {
+  const rows: Button[][] = [];
+  for (let index = 0; index < count; index++) {
+    if (index % 5 === 0) rows.push([]);
+    rows.at(-1)!.push({ text: String(index + 1), callback_data: `${prefix}:${index}` });
+  }
+  return [...rows, [BACK_TO_PHOTOS]];
+};
+
+/** Uloží změnu jedné zakázky a ukáže její menu (nebo menu jejích fotek). */
+async function updateJob(chatId: number, slug: string, change: (job: Job) => void, after: 'job' | 'photos' = 'job') {
   const jobs = await loadJobs({ strict: true });
   const job = jobs.find((item) => item.slug === slug);
   if (!job) return menu(chatId, 'Tu zakázku už nemůžu najít.');
@@ -266,13 +405,46 @@ async function updateJob(chatId: number, slug: string, change: (job: Job) => voi
   refreshSite();
   await setState(chatId, { mode: 'edit', slug });
   await send(chatId, 'Uloženo, na webu je to změněné.');
-  return jobMenu(chatId, job);
+  return after === 'photos' ? photosMenu(chatId, job) : jobMenu(chatId, job);
+}
+
+/** Dennis potvrdil poslané fotky (a že na nich není SPZ). */
+async function acceptUploads(chatId: number, state: State, expected: number) {
+  const uploads = await listUploads(chatId);
+  if (!uploads.length) return send(chatId, 'Zatím nemám žádnou fotku. Pošli ji prosím.', [[CANCEL]]);
+  // Mezitím dorazila další fotka z alba – ať Dennis potvrzuje to, co opravdu vidí.
+  if (uploads.length !== expected) return askUploadsDone(chatId, uploads.length, state, 'Mezitím přišly další fotky. ');
+
+  const have = state.mode === 'edit' ? (state.photoSrcs?.length ?? 0) : 0;
+  const accepted = uploads.slice(0, MAX_PHOTOS - have);
+  const extra = uploads.slice(accepted.length);
+  await Promise.all(extra.map(({ photo }) => deletePhoto(photo.src)));
+  await clearUploads(chatId, { keepPhotos: true });
+  const note = extra.length ? `Víc než ${MAX_PHOTOS} fotek se k zakázce nevejde, posledních ${extra.length} jsem vynechal.` : '';
+
+  if (state.mode === 'add' && state.draft) {
+    if (note) await send(chatId, note);
+    const photos = accepted.map(({ photo }) => ({ ...photo, alt: photoAlt(state.draft!.car ?? '', photo.caption) }));
+    return askNext(chatId, { mode: 'add', draft: { ...state.draft, photos } });
+  }
+  if (state.mode === 'edit' && state.slug) {
+    if (note) await send(chatId, note);
+    return updateJob(
+      chatId,
+      state.slug,
+      (job) => {
+        job.images.push(...accepted.map(({ photo }) => ({ ...photo, alt: photoAlt(job.car, photo.caption) })));
+      },
+      'photos',
+    );
+  }
+  return menu(chatId);
 }
 
 async function reset(chatId: number, state: State) {
   // Fotky rozdělané zakázky, která se nezveřejnila, v úložišti nenecháváme.
-  if (state.mode === 'add') await deletePhoto(state.draft?.photo);
-  await deletePhoto(state.pendingPhoto);
+  if (state.mode === 'add') await Promise.all((state.draft?.photos ?? []).map((photo) => deletePhoto(photo.src)));
+  await clearUploads(chatId);
   await setState(chatId, {});
 }
 
@@ -314,15 +486,18 @@ async function onCallback(chatId: number, data: string, state: State) {
       const slug = data.slice(4);
       return askNext(chatId, { ...state, draft: { ...state.draft, serviceSlug: slug === 'none' ? '' : slug } });
     }
-    if (data === 'plate:ok' && state.wait === 'plate' && state.pendingPhoto) {
-      return askNext(chatId, { mode: 'add', draft: { ...state.draft, photo: state.pendingPhoto } });
-    }
-    if (data === 'plate:no' && state.wait === 'plate') {
-      await deletePhoto(state.pendingPhoto);
-      await setState(chatId, { mode: 'add', draft: state.draft, wait: 'photo' });
-      return send(chatId, 'Dobře, pošli jinou fotku, nebo tu samou s rozmazanou SPZ.', [[CANCEL]]);
-    }
     if (data === 'pub' && state.wait === 'preview') return publish(chatId, state.draft);
+  }
+
+  // --- poslané fotky (při přidávání zakázky i při přidávání fotek k hotové)
+  if (state.wait === 'photos' && state.mode) {
+    if (data === 'up:redo') {
+      await clearUploads(chatId);
+      return send(chatId, 'Dobře, fotky jsem zahodil. Pošli je znovu, třeba s rozmazanou SPZ.', [
+        [state.mode === 'edit' ? BACK_TO_PHOTOS : CANCEL],
+      ]);
+    }
+    if (/^up:\d+$/.test(data)) return acceptUploads(chatId, state, Number(data.slice(3)));
   }
 
   // --- úprava
@@ -334,9 +509,10 @@ async function onCallback(chatId: number, data: string, state: State) {
         await setState(chatId, { mode: 'edit', slug, wait: 'service' });
         return send(chatId, 'Ke které službě zakázka patří?', serviceButtons());
       }
-      if (field === 'photo') {
-        await setState(chatId, { mode: 'edit', slug, wait: 'photo' });
-        return send(chatId, 'Pošli novou fotku. Nejlíp na výšku a tak, aby nebyla vidět SPZ.', [[CANCEL]]);
+      if (field === 'photos') {
+        await clearUploads(chatId);
+        const job = (await loadJobs({ strict: true })).find((item) => item.slug === slug);
+        return job ? photosMenu(chatId, job) : menu(chatId, 'Tu zakázku už nemůžu najít.');
       }
       if (field in FIELDS) {
         await setState(chatId, { mode: 'edit', slug, wait: field as TextField });
@@ -361,20 +537,43 @@ async function onCallback(chatId: number, data: string, state: State) {
         }
       });
     }
-    if (data === 'plate:ok' && state.wait === 'plate' && state.pendingPhoto) {
-      const photo = state.pendingPhoto;
-      let old: string | undefined;
-      const result = await updateJob(chatId, slug, (job) => {
-        old = job.image.src;
-        job.image = { src: photo, alt: `${job.car} v dílně` };
-      });
-      await deletePhoto(old);
-      return result;
+    if (data === 'ph:add' && state.photoSrcs) {
+      return askPhotos(chatId, { mode: 'edit', slug, photoSrcs: state.photoSrcs }, state.photoSrcs.length);
     }
-    if (data === 'plate:no' && state.wait === 'plate') {
-      await deletePhoto(state.pendingPhoto);
-      await setState(chatId, { mode: 'edit', slug, wait: 'photo' });
-      return send(chatId, 'Dobře, pošli jinou fotku, nebo tu samou s rozmazanou SPZ.', [[CANCEL]]);
+    if (data === 'ph:main' && state.photoSrcs) {
+      return send(chatId, 'Která fotka má být hlavní? Ukáže se na kartě zakázky.', numberButtons(state.photoSrcs.length, 'pm'));
+    }
+    if (data === 'ph:del' && state.photoSrcs) {
+      return send(chatId, 'Kterou fotku odebrat?', numberButtons(state.photoSrcs.length, 'pd'));
+    }
+    if (/^p[md]:\d+$/.test(data) && state.photoSrcs) {
+      const src = state.photoSrcs[Number(data.slice(3))];
+      if (!src) return menu(chatId, 'Tohle tlačítko už neplatí. Co chceš udělat?');
+      if (data.startsWith('pm:')) {
+        return updateJob(
+          chatId,
+          slug,
+          (job) => {
+            const index = job.images.findIndex((image) => image.src === src);
+            if (index > 0) job.images.unshift(...job.images.splice(index, 1));
+          },
+          'photos',
+        );
+      }
+      let removed = false;
+      const result = await updateJob(
+        chatId,
+        slug,
+        (job) => {
+          if (job.images.length < 2) return;
+          const before = job.images.length;
+          job.images = job.images.filter((image) => image.src !== src);
+          removed = job.images.length < before;
+        },
+        'photos',
+      );
+      if (removed) await deletePhoto(src);
+      return result;
     }
     if (data === 'hide') {
       return updateJob(chatId, slug, (job) => {
@@ -397,7 +596,7 @@ async function onCallback(chatId: number, data: string, state: State) {
       const job = jobs.find((item) => item.slug === slug);
       await saveJobs(jobs.filter((item) => item.slug !== slug));
       refreshSite();
-      await deletePhoto(job?.image.src);
+      await Promise.all((job?.images ?? []).map((image) => deletePhoto(image.src)));
       await setState(chatId, {});
       return menu(chatId, 'Smazáno. Ještě něco?');
     }
@@ -414,12 +613,20 @@ async function onMessage(chatId: number, message: TgMessage, state: State) {
     return menu(chatId);
   }
 
-  if (state.wait === 'photo' && state.mode) {
+  if (state.wait === 'photos' && state.mode) {
+    const back = state.mode === 'edit' ? BACK_TO_PHOTOS : CANCEL;
     const hint = state.mode === 'add' ? state.draft?.car ?? '' : state.slug ?? '';
     const photo = await storePhoto(message, hint);
-    if (!photo) return send(chatId, 'Tady potřebuju fotku. Pošli ji prosím jako obrázek.', [[CANCEL]]);
-    await setState(chatId, { ...state, wait: 'plate', pendingPhoto: photo });
-    return askPlate(chatId);
+    if (!photo) return send(chatId, 'Tady potřebuju fotku. Pošli ji prosím jako obrázek.', [[back]]);
+    const key = uploadKey(chatId, message.message_id);
+    await jobsBlobStore().setJSON(key, photo);
+
+    // Album přijde jako několik zpráv naráz. Odpoví jen ta, která dorazila
+    // poslední, ať Dennisovi nepřijde pět stejných odpovědí.
+    await new Promise((resolve) => setTimeout(resolve, ALBUM_SETTLE_MS));
+    const uploads = await listUploads(chatId);
+    if (uploads.at(-1)?.key !== key) return;
+    return askUploadsDone(chatId, uploads.length, state);
   }
 
   if (state.wait && state.wait in FIELDS && text) {
@@ -435,9 +642,14 @@ async function onMessage(chatId: number, message: TgMessage, state: State) {
       const problem = applyText(probe, field, text);
       if (problem) return send(chatId, problem, [[CANCEL]]);
       return updateJob(chatId, state.slug, (job) => {
-        const autoAlt = job.image.alt === `${job.car} v dílně`;
+        const oldCar = job.car;
         Object.assign(job, probe);
-        if (field === 'car' && autoAlt) job.image.alt = `${job.car} v dílně`;
+        // Popisy fotek, které složil bot, přepíšeme na nové auto. Ručně psané necháme.
+        if (field === 'car') {
+          for (const image of job.images) {
+            if (image.alt === photoAlt(oldCar, image.caption)) image.alt = photoAlt(job.car, image.caption);
+          }
+        }
       });
     }
   }

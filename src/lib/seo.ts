@@ -167,13 +167,13 @@ export const jobJsonLd = (job: {
   title: string;
   date: string;
   problem: string;
-  image: { src: string };
+  images: Array<{ src: string }>;
 }) => ({
   '@context': 'https://schema.org',
   '@type': 'Article',
   headline: `${job.car} – ${job.title}`,
   description: job.problem,
-  image: absoluteUrl(job.image.src),
+  image: job.images.map((image) => absoluteUrl(image.src)),
   datePublished: job.date,
   dateModified: job.date,
   inLanguage: 'cs-CZ',

@@ -1,9 +1,9 @@
-import Image from 'next/image';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowRight, Check, Lightbulb } from 'lucide-react';
 import CtaBand from '@/components/CtaBand';
 import JobCard from '@/components/JobCard';
+import JobGallery from '@/components/JobGallery';
 import PageHero from '@/components/PageHero';
 import Section from '@/components/ui/Section';
 import SectionHeader from '@/components/ui/SectionHeader';
@@ -72,16 +72,7 @@ export default async function JobDetailPage({ params }: Props) {
 
       <Section tone="paper">
         <div className="grid gap-10 lg:grid-cols-[0.9fr_1.1fr]">
-          <div className="relative aspect-[3/4] overflow-hidden rounded-[var(--radius-card-lg)] bg-steel">
-            <Image
-              src={job.image.src}
-              alt={job.image.alt}
-              fill
-              priority
-              sizes="(min-width: 1024px) 40vw, 100vw"
-              className="object-cover"
-            />
-          </div>
+          <JobGallery photos={job.images.map(({ src, alt, caption }) => ({ src, alt, caption }))} />
           <div>
             <h2 className="font-display text-3xl font-bold uppercase text-ink">Co jsem udělal</h2>
             <ul className="mt-6 space-y-4">

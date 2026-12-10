@@ -1,5 +1,5 @@
 import { getStore } from '@netlify/blobs';
-import { staticJobs, type Job } from '@/lib/jobs';
+import { staticJobs, type Job, type JobImage } from '@/lib/jobs';
 
 /**
  * Úložiště zakázek (Netlify Blobs). Jen pro server – nikdy neimportovat
@@ -42,10 +42,18 @@ const withTimeout = <T,>(promise: Promise<T>, ms = 5000) =>
  * potichu dostal výchozí sadu a pak ji uložil, přepsal by Dennisovy zakázky.
  * Web naopak při chybě (build, lokální vývoj bez Netlify) ukáže výchozí sadu.
  */
+/** Zakázky uložené do 10. 12. 2026 mají jen jednu fotku v `image`. */
+type StoredJob = Omit<Job, 'images'> & { images?: JobImage[]; image?: JobImage };
+
+const normalize = ({ image, ...job }: StoredJob): Job => ({
+  ...job,
+  images: job.images?.length ? job.images : image ? [image] : [],
+});
+
 export async function loadJobs({ strict = false } = {}): Promise<Job[]> {
   try {
-    const saved = await withTimeout(readJson<Job[]>(jobsBlobStore(), JOBS_KEY));
-    if (Array.isArray(saved)) return saved;
+    const saved = await withTimeout(readJson<StoredJob[]>(jobsBlobStore(), JOBS_KEY));
+    if (Array.isArray(saved)) return saved.map(normalize);
   } catch (error) {
     if (strict) throw error;
   }
@@ -56,10 +64,10 @@ export async function saveJobs(jobs: Job[]) {
   await jobsBlobStore().setJSON(JOBS_KEY, jobs);
 }
 
-/** Zakázky pro web: bez skrytých, nejnovější první. */
+/** Zakázky pro web: bez skrytých (a bez těch, kterým chybí fotka), nejnovější první. */
 export async function getJobs(): Promise<Job[]> {
   const all = await loadJobs();
-  return all.filter((job) => !job.hidden).sort((a, b) => b.date.localeCompare(a.date));
+  return all.filter((job) => !job.hidden && job.images.length > 0).sort((a, b) => b.date.localeCompare(a.date));
 }
 
 export async function getJob(slug: string) {

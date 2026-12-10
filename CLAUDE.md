@@ -12,8 +12,9 @@ Závazný brief: `docs/BRIEF.md`. Design: `docs/DESIGN.md`. Chybějící podklad
   (zásoba v briefu §1) — nikde jinde ho nepiš natvrdo, používej `business.tradeName` / `business.monogram`.
 - **Žádná nepotvrzená čísla ani sliby:** ceny (`src/lib/pricing.ts`, `price: null` = „na dotaz"), roky praxe,
   záruky, pneuhotel, náhradní auto, doby oprav. Placeholdery mají `// TODO(podklady)`.
-- **Hodnocení z Googlu** (`google.rating`, `google.reviewCount`) se opisuje ručně — při změně aktualizuj i `checkedAt`.
-  Nedávej ho do JSON-LD jako `aggregateRating` (self-serving reviews).
+- **Hodnocení z Googlu** si web stahuje sám přes Places API (`src/lib/googleRating.ts`, klíč `GOOGLE_PLACES_API_KEY`
+  na Netlify, obnova po 6 h). `google.rating` / `google.reviewCount` v `contact.ts` jsou záloha opsaná ručně — při
+  přepsání aktualizuj i `checkedAt`. Nedávej hodnocení do JSON-LD jako `aggregateRating` (self-serving reviews).
 - **Fotky:** jen skutečné z dílny (`public/images/`), žádná fotobanka. **SPZ vždy rozmazat** před použitím.
 - Ukázkový report (`sampleReport` v `src/lib/inspection.ts`) je smyšlený — na webu musí být vždy označený jako ukázka.
 - Každá stránka: jeden H1, `pageMetadata()` ze `src/lib/seo.ts` (title ≤ 60 zn., description 120–155 zn., canonical).
@@ -21,6 +22,8 @@ Závazný brief: `docs/BRIEF.md`. Design: `docs/DESIGN.md`. Chybějící podklad
 - **Zakázky („Naše práce")** si Dennis přidává a upravuje sám přes Telegram (bot, napíše „?"). Uložené jsou
   v Netlify Blobs, web je čte přes `getJobs()` z `src/lib/jobsStore.ts`; `src/lib/jobs.ts` je jen výchozí sada.
   Z úložiště čti přes `readJson`/`readBinary` – `store.get()` na neexistující klíč na Netlify visí 30 s.
+  Zakázka má víc fotek (`images`, první = hlavní, nejvýš 10, popisek z Telegramu jako `caption`); na detailu je
+  posouvá `JobGallery`. Rozpracované fotky z alba drží bot pod `upload/<chat>/…`, ne ve stavu (souběžné zprávy).
 - Formulář = Netlify Forms: nové pole přidej do `ServiceRequestForm.tsx` **i** do `public/__forms.html`.
 
 ## Příkazy

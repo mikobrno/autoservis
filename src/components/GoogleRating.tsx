@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
 import { ExternalLink, Star } from 'lucide-react';
-import { google, googleReviewsUrl, googleWriteReviewUrl } from '@/lib/contact';
+import { googleReviewsUrl, googleWriteReviewUrl } from '@/lib/contact';
+import { getGoogleRating } from '@/lib/googleRating';
 
 /** Česká koncovka: 1 recenze, 2–4 recenze, 5+ recenzí. */
 export const reviewsLabel = (count: number) => {
@@ -8,8 +9,6 @@ export const reviewsLabel = (count: number) => {
   if (count >= 2 && count <= 4) return 'recenze';
   return 'recenzí';
 };
-
-const ratingText = google.rating.toLocaleString('cs-CZ', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 /** Čtyřcípá třpytka u páté hvězdičky. */
 function Sparkle({ index, style }: { index: number; style: CSSProperties }) {
@@ -27,7 +26,15 @@ function Sparkle({ index, style }: { index: number; style: CSSProperties }) {
  * rozsvítí s poskočením a u páté se zajiskří. `hero` = navázané na rozsvícení úvodu
  * + občasný odlesk, `reveal` = při doscrollování karty, `none` = statické.
  */
-function Stars({ className = 'h-4 w-4', mode = 'none' }: { className?: string; mode?: 'hero' | 'reveal' | 'none' }) {
+function Stars({
+  rating,
+  className = 'h-4 w-4',
+  mode = 'none',
+}: {
+  rating: number;
+  className?: string;
+  mode?: 'hero' | 'reveal' | 'none';
+}) {
   const big = mode === 'reveal';
   const size = big ? 14 : 10;
   return (
@@ -40,7 +47,7 @@ function Stars({ className = 'h-4 w-4', mode = 'none' }: { className?: string; m
           key={index}
           className={`${className} ${mode !== 'none' ? 'dk-star' : ''}`}
           style={{ '--i': index } as CSSProperties}
-          fill={index < Math.round(google.rating) ? 'currentColor' : 'none'}
+          fill={index < Math.round(rating) ? 'currentColor' : 'none'}
           strokeWidth={1.5}
         />
       ))}
@@ -65,10 +72,12 @@ type GoogleRatingProps = {
 };
 
 /**
- * Hodnocení z Google profilu s odkazem na recenze. Čísla jsou v contact.ts
- * (`google.rating`, `google.reviewCount`) – při změně na Googlu je přepsat.
+ * Hodnocení z Google profilu s odkazem na recenze. Čísla se načítají z Googlu
+ * samy (src/lib/googleRating.ts), záložní jsou v contact.ts.
  */
-export default function GoogleRating({ onDark = false, variant = 'badge', animate = false }: GoogleRatingProps) {
+export default async function GoogleRating({ onDark = false, variant = 'badge', animate = false }: GoogleRatingProps) {
+  const google = await getGoogleRating();
+  const ratingText = google.rating.toLocaleString('cs-CZ', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const label = `${ratingText} z 5 · ${google.reviewCount} ${reviewsLabel(google.reviewCount)} na Googlu`;
 
   if (variant === 'card') {
@@ -82,7 +91,7 @@ export default function GoogleRating({ onDark = false, variant = 'badge', animat
         <div className="flex items-center gap-5">
           <span className="dk-rating-num font-display text-6xl font-bold leading-none">{ratingText}</span>
           <div>
-            <Stars className="h-5 w-5" mode="reveal" />
+            <Stars rating={google.rating} className="h-5 w-5" mode="reveal" />
             <p className={`mt-2 text-sm ${onDark ? 'text-fog' : 'text-slate'}`}>
               {google.reviewCount} {reviewsLabel(google.reviewCount)} zákazníků na Googlu
             </p>
@@ -124,7 +133,7 @@ export default function GoogleRating({ onDark = false, variant = 'badge', animat
     >
       <GoogleG />
       <span className="font-bold">{ratingText}</span>
-      <Stars mode={animate ? 'hero' : 'none'} />
+      <Stars rating={google.rating} mode={animate ? 'hero' : 'none'} />
       <span className={onDark ? 'text-fog' : 'text-slate'}>
         {google.reviewCount} {reviewsLabel(google.reviewCount)}
       </span>

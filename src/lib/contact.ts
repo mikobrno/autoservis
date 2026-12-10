@@ -49,10 +49,14 @@ export const formatHours = (opens: string | null, closes: string | null) =>
 /** Google profil – hodnocení a odkazy na recenze. */
 export const google = {
   placeId: 'ChIJLyOX4fP3E0cRrmVonB1fySA',
+  /**
+   * Záložní hodnocení. Web si aktuální čísla stahuje z Googlu sám
+   * (src/lib/googleRating.ts, klíč GOOGLE_PLACES_API_KEY), tyhle platí jen bez
+   * klíče nebo při výpadku. Opsáno ručně, při přepsání aktualizovat i checkedAt.
+   */
   rating: 4.9,
-  reviewCount: 12,
-  /** Kdy jsme hodnocení naposledy opsali z Googlu. Při změně počtu recenzí aktualizovat. */
-  checkedAt: '2026-11-23',
+  reviewCount: 15,
+  checkedAt: '2026-12-10',
 };
 
 export const googleReviewsUrl = `https://search.google.com/local/reviews?placeid=${google.placeId}`;

@@ -7,6 +7,15 @@
  * Jakmile tam nějaké jsou, platí ty a tenhle seznam slouží jen jako záloha.
  * Na webu se zakázky čtou přes getJobs() z jobsStore, ne přímo odtud.
  */
+export type JobImage = {
+  src: string;
+  alt: string;
+  /** Popisek, který Dennis napsal k fotce v Telegramu (třeba „před“, „po“). */
+  caption?: string;
+  /** Telegram file_id – jen aby bot mohl fotky ukázat v náhledu. Web ho nepoužívá. */
+  telegramFileId?: string;
+};
+
 export type Job = {
   slug: string;
   car: string;
@@ -19,7 +28,8 @@ export type Job = {
   /** Ponaučení / proč to stojí za zmínku. */
   takeaway?: string;
   tags: string[];
-  image: { src: string; alt: string };
+  /** Fotky zakázky. První je hlavní – ukazuje se na kartě a při sdílení. */
+  images: JobImage[];
   /** Odkaz na související službu (/servis/[slug]). */
   serviceSlug?: string;
   /** Skrytá zakázka se na webu neukazuje (Dennis ji schoval přes Telegram). */
@@ -40,7 +50,7 @@ export const staticJobs: Job[] = [
     ],
     takeaway: 'Klepání při studeném startu se vyplatí řešit hned. Výměna kladky je výrazně levnější než následky utrženého řemene.',
     tags: ['podvozek', 'olej DSG', 'motor'],
-    image: { src: '/images/prace-skoda-octavia-3.webp', alt: 'Škoda Octavia 3 v dílně na Palkovické' },
+    images: [{ src: '/images/prace-skoda-octavia-3.webp', alt: 'Škoda Octavia 3 v dílně na Palkovické' }],
     serviceSlug: 'podvozek',
   },
   {
@@ -56,7 +66,7 @@ export const staticJobs: Job[] = [
     ],
     takeaway: 'Povolené šrouby kola jsou vážná věc. Při té příležitosti jsem zkontroloval i brzdy.',
     tags: ['brzdy', 'bezpečnost'],
-    image: { src: '/images/prace-audi-a4-b8.webp', alt: 'Audi A4 B8 v dílně na Palkovické' },
+    images: [{ src: '/images/prace-audi-a4-b8.webp', alt: 'Audi A4 B8 v dílně na Palkovické' }],
     serviceSlug: 'brzdy',
   },
   {
@@ -71,7 +81,7 @@ export const staticJobs: Job[] = [
     ],
     takeaway: 'U výkonnějších aut dostává podvozek zabrat, preventivní výměna se vyplatí.',
     tags: ['podvozek', 'převodovka', 'prevence'],
-    image: { src: '/images/prace-bmw-e92-335i.webp', alt: 'BMW E92 335i v dílně na Palkovické' },
+    images: [{ src: '/images/prace-bmw-e92-335i.webp', alt: 'BMW E92 335i v dílně na Palkovické' }],
     serviceSlug: 'podvozek',
   },
 ];
