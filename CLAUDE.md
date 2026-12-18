@@ -16,6 +16,8 @@ Závazný brief: `docs/BRIEF.md`. Design: `docs/DESIGN.md`. Chybějící podklad
   na Netlify, obnova po 6 h). `google.rating` / `google.reviewCount` v `contact.ts` jsou záloha opsaná ručně — při
   přepsání aktualizuj i `checkedAt`. Nedávej hodnocení do JSON-LD jako `aggregateRating` (self-serving reviews).
 - **Fotky:** jen skutečné z dílny (`public/images/`), žádná fotobanka. **SPZ vždy rozmazat** před použitím.
+  Platí pro fotky, které na web dáváme my. U zakázek z Telegramu se bot na SPZ neptá, je to na Dennisovi
+  (rozhodl Milan 18. 12. 2026).
 - Ukázkový report (`sampleReport` v `src/lib/inspection.ts`) je smyšlený — na webu musí být vždy označený jako ukázka.
 - Každá stránka: jeden H1, `pageMetadata()` ze `src/lib/seo.ts` (title ≤ 60 zn., description 120–155 zn., canonical).
 - Obsah jako data v `src/lib/*.ts`, komponenty bez natvrdo zapsaných kontaktů.

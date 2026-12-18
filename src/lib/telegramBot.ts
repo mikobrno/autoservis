@@ -271,7 +271,6 @@ async function askPhotos(chatId: number, state: State, have: number) {
         ? `Pošli fotky, které chceš přidat (ještě se vejde ${room}).`
         : `Teď pošli fotky z dílny. Klidně víc najednou (nejvýš ${MAX_PHOTOS}), třeba jak to vypadalo před opravou a po ní. První fotka bude hlavní.`,
       'Když k fotce napíšeš popisek (třeba „před“ nebo „po“), ukáže se na webu u fotky.',
-      'Pozor, ať na fotkách není vidět SPZ.',
     ].join('\n\n'),
     [[state.mode === 'edit' ? BACK_TO_PHOTOS : CANCEL]],
   );
@@ -281,9 +280,9 @@ async function askPhotos(chatId: number, state: State, have: number) {
 const askUploadsDone = (chatId: number, count: number, state: State, intro = '') =>
   send(
     chatId,
-    `${intro}Mám ${count} ${photoWord(count)}. Můžeš poslat další. Až budeš mít všechny, zkontroluj, že na žádné není čitelná SPZ, a dej Hotovo.`,
+    `${intro}Mám ${count} ${photoWord(count)}. Můžeš poslat další. Až budeš mít všechny, dej Hotovo.`,
     [
-      [{ text: '✅ Hotovo, SPZ není vidět', callback_data: `up:${count}` }],
+      [{ text: '✅ Hotovo', callback_data: `up:${count}` }],
       [{ text: '🔁 Zahodit a poslat znovu', callback_data: 'up:redo' }],
       [state.mode === 'edit' ? BACK_TO_PHOTOS : CANCEL],
     ],
@@ -408,7 +407,10 @@ async function updateJob(chatId: number, slug: string, change: (job: Job) => voi
   return after === 'photos' ? photosMenu(chatId, job) : jobMenu(chatId, job);
 }
 
-/** Dennis potvrdil poslané fotky (a že na nich není SPZ). */
+/**
+ * Dennis potvrdil poslané fotky. Na SPZ se bot neptá (rozhodl Milan 18. 12. 2026):
+ * co na web dá, je na Dennisovi.
+ */
 async function acceptUploads(chatId: number, state: State, expected: number) {
   const uploads = await listUploads(chatId);
   if (!uploads.length) return send(chatId, 'Zatím nemám žádnou fotku. Pošli ji prosím.', [[CANCEL]]);
@@ -493,7 +495,7 @@ async function onCallback(chatId: number, data: string, state: State) {
   if (state.wait === 'photos' && state.mode) {
     if (data === 'up:redo') {
       await clearUploads(chatId);
-      return send(chatId, 'Dobře, fotky jsem zahodil. Pošli je znovu, třeba s rozmazanou SPZ.', [
+      return send(chatId, 'Dobře, fotky jsem zahodil. Pošli je znovu.', [
         [state.mode === 'edit' ? BACK_TO_PHOTOS : CANCEL],
       ]);
     }
